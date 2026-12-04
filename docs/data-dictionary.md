@@ -54,3 +54,12 @@ Chaque contrat est un JSON Schema Draft 2020-12 autonome dans `simulator/schemas
 | `traffic.dlq` | message rejeté | topic source, code/raison, payload brut textuel, provenance propagée du message source. |
 
 Tous les contrats détaillent champs requis, types, unités, énumérations, contraintes et exemples directement dans le schéma JSON.
+
+## Simulateur
+
+- Une fenêtre dure 5 minutes; `observed_at` porte la **fin** de fenêtre (par exemple une fenêtre 07:00–07:05 est datée `07:05:00Z`).
+- Chaque capteur produit un message `traffic.sensor.flow` et un message `traffic.sensor.speed` par fenêtre. Deux capteurs fictifs sont placés par tronçon.
+- Les événements sont émis sur `traffic.events` au début de la fenêtre où ils démarrent; leurs impacts s'appliquent aux fenêtres suivantes jusqu'à `ends_at`.
+- `traffic.weather` n'est émis par le simulateur que sous `--force-rain`, pour rendre explicite une pluie synthétique. En fonctionnement normal, la météo réelle est lue depuis Kafka ou la fixture et n'est pas réémise.
+- Les identifiants `event_id` sont des UUID v5 déterministes dérivés de la graine, du topic, de la clé et de `observed_at`. Rejouer la même graine avec le même `start_at` reproduit les mêmes identifiants.
+- Les anomalies de test (doublons, valeurs hors plage, champ manquant, JSON invalide, retard, capteurs muets) ne changent pas les contrats : elles produisent volontairement des messages non conformes que NiFi devra rejeter vers `traffic.dlq` et `traffic-quarantine` en phase 4.
