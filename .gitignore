@@ -15,12 +15,19 @@ venv/
 .ruff_cache/
 .coverage
 htmlcov/
+build/
+dist/
 
 # Docker et données générées
-volumes/
+.docker-data/
 data/generated/
 data/cache/
+.dist/
+*.ndjson
 *.log
+
+# Configuration locale du simulateur
+simulator/config.local.yaml
 
 # IDE et système
 .vscode/
@@ -28,6 +35,3 @@ data/cache/
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# Project service data stored on disk D: alongside this checkout
-.docker-data/

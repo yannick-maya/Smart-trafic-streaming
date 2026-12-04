@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lome-smart-traffic-simulator"
+version = "0.1.0"
+description = "Traffic simulator for the Lome smart traffic streaming platform"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+  "confluent-kafka==2.16.2",
+  "jsonschema==4.26.0",
+  "PyYAML==6.0.4",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==9.2.0",
+  "ruff==0.17.6",
+]
+
+[project.scripts]
+lome-simulator = "simulator.cli:main"
+
+[tool.setuptools]
+packages = ["simulator"]
+
+[tool.setuptools.package-data]
+simulator = ["schemas/*.schema.json", "config.example.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]

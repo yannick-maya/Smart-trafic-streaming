@@ -1,7 +1,10 @@
-.PHONY: help up tools down logs ps bootstrap reset osm-fetch references lint test
+.PHONY: help up tools down logs ps bootstrap reset osm-fetch references install sim sim-build sim-local sim-replay test lint format
+
+PYTHON ?= python
+ARGS ?=
 
 help: ## List available commands
-	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "%-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "%-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up: ## Start required platform services; persistent data stays under .docker-data on D:
 	@sh scripts/prepare-data-dir.sh
@@ -12,19 +15,19 @@ tools: ## Start optional Kafka UI
 	@docker compose --profile tools up -d --wait --wait-timeout 600
 
 down: ## Stop services without deleting data
-	@docker compose --profile tools down
+	@docker compose --profile tools --profile sim down
 
 logs: ## Follow service logs
 	@docker compose --profile tools logs -f --tail=100
 
 ps: ## Show service state
-	@docker compose --profile tools ps
+	@docker compose --profile tools --profile sim ps
 
 bootstrap: ## Create Kafka topics, MinIO buckets and check PostGIS
 	@sh scripts/run-bootstrap.sh
 
 reset: ## Remove containers and D: project data after confirmation
-	@set -e; printf "This deletes all local project data on D:. Type 'reset' to continue: "; read -r answer; test "$$answer" = "reset" || { echo "Cancelled."; exit 1; }; docker compose --profile tools down; sh scripts/reset-data.sh
+	@set -e; printf "This deletes all local project data on D:. Type 'reset' to continue: "; read -r answer; test "$$answer" = "reset" || { echo "Cancelled."; exit 1; }; docker compose --profile tools --profile sim down; sh scripts/reset-data.sh
 
 osm-fetch: ## Fetch a bounded OSM snapshot for Lomé (requires network)
 	@python scripts/fetch_osm.py
@@ -32,8 +35,30 @@ osm-fetch: ## Fetch a bounded OSM snapshot for Lomé (requires network)
 references: ## Rebuild CSV reference data offline from the committed OSM snapshot
 	@python scripts/build_references.py
 
-lint: ## Run configured style checks
-	@echo "Lint will be configured in a later phase."
+install: ## Install the simulator and dev tools into the active Python environment
+	@$(PYTHON) -m pip install -e ".[dev]"
 
-test: ## Run automated tests
-	@echo "Automated tests will be added in later phases."
+sim-build: ## Build the simulator image
+	@docker compose --profile sim build simulator
+
+sim: ## Run the simulator in Docker (ARGS="--duration 10m --force-rain")
+	@docker compose --profile sim run --rm simulator $(ARGS)
+
+sim-replay: ## Replay the real 2026-11-16 Lomé weather fixture (rainy afternoon)
+	@docker compose --profile sim run --rm simulator --mode replay \
+		--start-at 2026-11-16T06:00:00Z --weather-source fixture \
+		--duration 60m --speed 120 $(ARGS)
+
+sim-local: ## Run the simulator with the local Python (ARGS="--sink stdout")
+	@$(PYTHON) -m simulator $(ARGS)
+
+test: ## Run unit and integration tests with pytest
+	@$(PYTHON) -m pytest
+
+lint: ## Check lint and formatting with ruff
+	@$(PYTHON) -m ruff check .
+	@$(PYTHON) -m ruff format --check .
+
+format: ## Apply formatting and safe lint fixes
+	@$(PYTHON) -m ruff format .
+	@$(PYTHON) -m ruff check --fix .
