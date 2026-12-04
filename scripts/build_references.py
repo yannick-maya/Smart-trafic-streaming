@@ -8,6 +8,7 @@ import json
 import math
 import re
 import sys
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +78,9 @@ ZONE_DEFINITIONS = (
     ),
 )
 EARTH_RADIUS_M = 6_371_008.8
+# Very short OSM pieces (roundabout stubs, junctions) would pollute five-minute
+# aggregates without adding analysis value; they are excluded explicitly.
+MIN_TRONCON_LENGTH_M = 200.0
 
 
 def haversine(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -84,10 +88,7 @@ def haversine(a: tuple[float, float], b: tuple[float, float]) -> float:
     lat1, lon1 = map(math.radians, a)
     lat2, lon2 = map(math.radians, b)
     dlat, dlon = lat2 - lat1, lon2 - lon1
-    h = (
-        math.sin(dlat / 2) ** 2
-        + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-    )
+    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
     return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 
 
@@ -123,7 +124,7 @@ def way_geometry(element: dict[str, Any]) -> list[tuple[float, float]]:
 
 
 def line_length(points: list[tuple[float, float]]) -> float:
-    return sum(haversine(a, b) for a, b in zip(points, points[1:]))
+    return sum(haversine(a, b) for a, b in pairwise(points))
 
 
 def centroid(element: dict[str, Any]) -> tuple[float, float] | None:
@@ -159,9 +160,7 @@ def axis_priority(name: str) -> int:
     return len(TARGET_AXES)
 
 
-def select_ways(
-    elements: list[dict[str, Any]], limit: int = 20
-) -> list[dict[str, Any]]:
+def select_ways(elements: list[dict[str, Any]], limit: int = 20) -> list[dict[str, Any]]:
     """Select a stable sample with a cap per named road."""
     candidates = []
     for element in elements:
@@ -171,7 +170,7 @@ def select_ways(
         if highway not in ROAD_CLASSES or len(points) < 2:
             continue
         length = line_length(points)
-        if length < 50:
+        if length < MIN_TRONCON_LENGTH_M:
             continue
         name = normalized_name(tags, int(element["id"]))
         candidates.append(
@@ -179,6 +178,7 @@ def select_ways(
                 "element": element,
                 "name": name,
                 "priority": axis_priority(name),
+                "unnamed": 1 if name.startswith("Sans nom OSM ") else 0,
                 "class_order": CLASS_ORDER[highway],
                 "length": length,
                 "center": (
@@ -190,6 +190,7 @@ def select_ways(
     candidates.sort(
         key=lambda item: (
             item["priority"],
+            item["unnamed"],
             item["class_order"],
             item["name"].casefold(),
             int(item["element"]["id"]),
@@ -226,7 +227,7 @@ def select_ways(
 
 def interpolate(points: list[tuple[float, float]], ratio: float) -> tuple[float, float]:
     """Interpolate a point along a polyline by cumulative geodesic distance."""
-    distances = [haversine(a, b) for a, b in zip(points, points[1:])]
+    distances = [haversine(a, b) for a, b in pairwise(points)]
     target = sum(distances) * ratio
     walked = 0.0
     for index, distance in enumerate(distances):
@@ -242,9 +243,7 @@ def interpolate(points: list[tuple[float, float]], ratio: float) -> tuple[float,
 
 
 def wkt_line(points: list[tuple[float, float]]) -> str:
-    coordinates = ", ".join(
-        f"{lon:.7f} {lat:.7f}" for lat, lon in points
-    )
+    coordinates = ", ".join(f"{lon:.7f} {lat:.7f}" for lat, lon in points)
     return f"LINESTRING ({coordinates})"
 
 
@@ -275,9 +274,7 @@ def build_zones(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if zone_id in {"marche", "aflao"} and tags.get("amenity") != "marketplace":
                 continue
             name_tags = ("name", "name:fr", "alt_name", "ref")
-            haystack = " ".join(
-                str(tags.get(key, "")) for key in name_tags
-            ).casefold()
+            haystack = " ".join(str(tags.get(key, "")) for key in name_tags).casefold()
             if any(term.casefold() in haystack for term in terms):
                 point = centroid(element)
                 if point:
@@ -296,9 +293,7 @@ def build_zones(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "footprint_method": "analytical_buffer_720m",
                 "data_origin": "real" if element else "simulated",
                 "source_osm_id": (
-                    f"{element['type']}/{element['id']}"
-                    if element
-                    else "documented-footprint"
+                    f"{element['type']}/{element['id']}" if element else "documented-footprint"
                 ),
             }
         )

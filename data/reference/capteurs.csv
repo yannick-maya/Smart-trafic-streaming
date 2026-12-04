@@ -23,8 +23,6 @@ sensor-54570871-1,osm-way-54570871,flow_speed,6.1351018,1.2112908,simulated
 sensor-54570871-2,osm-way-54570871,flow_speed,6.1329680,1.2117409,simulated
 sensor-373624715-1,osm-way-373624715,flow_speed,6.1388090,1.2295084,simulated
 sensor-373624715-2,osm-way-373624715,flow_speed,6.1414417,1.2297447,simulated
-sensor-939390105-1,osm-way-939390105,flow_speed,6.1695336,1.1995321,simulated
-sensor-939390105-2,osm-way-939390105,flow_speed,6.1693668,1.1994263,simulated
 sensor-30027014-1,osm-way-30027014,flow_speed,6.1250671,1.2300077,simulated
 sensor-30027014-2,osm-way-30027014,flow_speed,6.1264165,1.2338904,simulated
 sensor-178927582-1,osm-way-178927582,flow_speed,6.2183612,1.1277546,simulated
@@ -35,7 +33,9 @@ sensor-79274528-1,osm-way-79274528,flow_speed,6.1168871,1.1909265,simulated
 sensor-79274528-2,osm-way-79274528,flow_speed,6.1153053,1.1929097,simulated
 sensor-158033836-1,osm-way-158033836,flow_speed,6.1414171,1.2742519,simulated
 sensor-158033836-2,osm-way-158033836,flow_speed,6.1406246,1.2736377,simulated
-sensor-790166437-1,osm-way-790166437,flow_speed,6.1397658,1.2726563,simulated
-sensor-790166437-2,osm-way-790166437,flow_speed,6.1396151,1.2726696,simulated
 sensor-54570882-1,osm-way-54570882,flow_speed,6.1414492,1.2288168,simulated
 sensor-54570882-2,osm-way-54570882,flow_speed,6.1389381,1.2283591,simulated
+sensor-227653174-1,osm-way-227653174,flow_speed,6.1770011,1.2048830,simulated
+sensor-227653174-2,osm-way-227653174,flow_speed,6.1719468,1.2035965,simulated
+sensor-230166429-1,osm-way-230166429,flow_speed,6.2105569,1.1886537,simulated
+sensor-230166429-2,osm-way-230166429,flow_speed,6.2140705,1.1886103,simulated

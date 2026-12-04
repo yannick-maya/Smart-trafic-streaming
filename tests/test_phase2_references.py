@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import unittest
+from itertools import pairwise
 from pathlib import Path
 
 from scripts import build_references
@@ -41,12 +42,10 @@ def parse_wkt_coordinates(wkt: str, geometry_type: str) -> list[tuple[float, flo
     return points
 
 
-def point_on_polyline(
-    point: tuple[float, float], line: list[tuple[float, float]]
-) -> bool:
+def point_on_polyline(point: tuple[float, float], line: list[tuple[float, float]]) -> bool:
     """Check that a sensor point lies on one WKT line segment, in degrees."""
     x, y = point
-    for first, second in zip(line, line[1:]):
+    for first, second in pairwise(line):
         dx, dy = second[0] - first[0], second[1] - first[1]
         length_squared = dx * dx + dy * dy
         if length_squared == 0:
@@ -72,11 +71,12 @@ class ReferenceDataTests(unittest.TestCase):
         self.assertEqual(len(road_ids), len(roads))
         self.assertEqual(len({row["capteur_id"] for row in sensors}), len(sensors))
         self.assertTrue(all(sensor["troncon_id"] in road_ids for sensor in sensors))
+        for road in roads:
+            # Phase 3: junction stubs below 200 m were excluded from the sample.
+            self.assertGreaterEqual(float(road["length_m"]), 200.0)
+            self.assertFalse(road["axis_name"].startswith("Sans nom OSM"))
         snapshot = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
-        osm_ids = {
-            (element["type"], str(element["id"]))
-            for element in snapshot["elements"]
-        }
+        osm_ids = {(element["type"], str(element["id"])) for element in snapshot["elements"]}
         for road in roads:
             for way_id in road["osm_way_ids"].split(";"):
                 self.assertIn(("way", way_id), osm_ids)
@@ -103,16 +103,10 @@ class ReferenceDataTests(unittest.TestCase):
             self.assertGreaterEqual(len(coordinates), 2)
             self.assertGreater(float(road["length_m"]), 0)
             self.assertTrue(
-                any(
-                    1.12 <= lon <= 1.32 and 6.08 <= lat <= 6.25
-                    for lon, lat in coordinates
-                )
+                any(1.12 <= lon <= 1.32 and 6.08 <= lat <= 6.25 for lon, lat in coordinates)
             )
             self.assertTrue(
-                all(
-                    1.10 <= lon <= 1.34 and 6.06 <= lat <= 6.27
-                    for lon, lat in coordinates
-                )
+                all(1.10 <= lon <= 1.34 and 6.06 <= lat <= 6.27 for lon, lat in coordinates)
             )
         for zone in read_csv("zones.csv"):
             coordinates = parse_wkt_coordinates(zone["footprint_wkt"], "POLYGON")
@@ -133,19 +127,13 @@ class ReferenceDataTests(unittest.TestCase):
                 self.assertEqual(zone["data_origin"], "real")
 
     def test_origins_and_schema_examples_are_explicit(self) -> None:
-        self.assertTrue(
-            all(row["data_origin"] == "real" for row in read_csv("troncons.csv"))
-        )
-        self.assertTrue(
-            all(row["data_origin"] == "simulated" for row in read_csv("capteurs.csv"))
-        )
+        self.assertTrue(all(row["data_origin"] == "real" for row in read_csv("troncons.csv")))
+        self.assertTrue(all(row["data_origin"] == "simulated" for row in read_csv("capteurs.csv")))
         schemas = sorted(SCHEMA_DIR.glob("*.schema.json"))
         self.assertEqual(len(schemas), 5)
         for path in schemas:
             schema = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(
-                schema["$schema"], "https://json-schema.org/draft/2020-12/schema"
-            )
+            self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
             self.assertEqual(schema["type"], "object")
             self.assertFalse(schema["additionalProperties"])
             self.assertIn("data_origin", schema["required"])
@@ -162,10 +150,7 @@ class ReferenceDataTests(unittest.TestCase):
                         self.assertIn(value, prop["enum"])
 
     def test_offline_generation_is_byte_deterministic(self) -> None:
-        paths = [
-            REFERENCE_DIR / name
-            for name in ("troncons.csv", "capteurs.csv", "zones.csv")
-        ]
+        paths = [REFERENCE_DIR / name for name in ("troncons.csv", "capteurs.csv", "zones.csv")]
         before = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
         counts = build_references.build(SNAPSHOT)
         after = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
@@ -176,9 +161,7 @@ class ReferenceDataTests(unittest.TestCase):
         document = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
         self.assertLess(SNAPSHOT.stat().st_size, 3 * 1024 * 1024)
         self.assertEqual(len(document["elements"]), 1245)
-        self.assertIn(
-            "© OpenStreetMap contributors (ODbL)", document["snapshot"]["attribution"]
-        )
+        self.assertIn("© OpenStreetMap contributors (ODbL)", document["snapshot"]["attribution"])
         self.assertTrue(document["snapshot"]["osm_timestamp"])
         self.assertTrue(document["snapshot"]["query"])
 

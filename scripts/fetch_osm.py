@@ -6,7 +6,7 @@ import argparse
 import json
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -16,10 +16,7 @@ DEFAULT_OUTPUT = ROOT / "data" / "reference" / "osm" / "lome-roads.json"
 DEFAULT_ENDPOINT = "https://overpass-api.de/api/interpreter"
 BBOX = (6.08, 1.12, 6.25, 1.32)  # south, west, north, east
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-USER_AGENT = (
-    "lome-smart-traffic/0.1 "
-    "(+https://github.com/yannick-maya/Smart-trafic-streaming)"
-)
+USER_AGENT = "lome-smart-traffic/0.1 (+https://github.com/yannick-maya/Smart-trafic-streaming)"
 
 
 def build_query() -> str:
@@ -55,9 +52,7 @@ def fetch(endpoint: str, retries: int, retry_delay: int) -> dict:
             with urlopen(request, timeout=120) as response:
                 body = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(body) > MAX_RESPONSE_BYTES:
-                    raise ValueError(
-                        f"OSM response exceeds {MAX_RESPONSE_BYTES} bytes"
-                    )
+                    raise ValueError(f"OSM response exceeds {MAX_RESPONSE_BYTES} bytes")
                 payload = json.loads(body)
                 if not isinstance(payload.get("elements"), list):
                     raise ValueError("Overpass response has no elements array")
@@ -95,12 +90,8 @@ def main() -> int:
         response = fetch(args.endpoint, args.retries, args.retry_delay)
         document = {
             "snapshot": {
-                "fetched_at_utc": datetime.now(timezone.utc)
-                .replace(microsecond=0)
-                .isoformat(),
-                "osm_timestamp": response.get("osm3s", {}).get(
-                    "timestamp_osm_base"
-                ),
+                "fetched_at_utc": datetime.now(UTC).replace(microsecond=0).isoformat(),
+                "osm_timestamp": response.get("osm3s", {}).get("timestamp_osm_base"),
                 "source": args.endpoint,
                 "query": build_query(),
                 "user_agent": USER_AGENT,
