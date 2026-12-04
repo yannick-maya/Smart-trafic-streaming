@@ -1,0 +1,14 @@
+# Example simulator configuration. Copy with:
+#   cp simulator/config.example.yaml simulator/config.local.yaml
+# Every value can also be overridden by SIM_* environment variables or CLI flags.
+mode: live
+seed: 42
+speed: 60          # 60 means one simulated minute per real second
+duration: 30m
+sink: kafka
+bootstrap_servers: localhost:9092
+weather_source: kafka
+force_rain: false
+events_per_hour: 1.5
+anomalies:
+  preset: none     # "none" or "demo"; explicit values below override the preset

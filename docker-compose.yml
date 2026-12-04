@@ -139,6 +139,36 @@ services:
       retries: 10
       start_period: 30s
 
+  simulator:
+    build:
+      context: .
+      dockerfile: simulator/Dockerfile
+    image: lome-smart-traffic/simulator:0.1.0
+    profiles: ["sim"]
+    restart: "no"
+    mem_limit: 256m
+    environment:
+      SIM_MODE: ${SIM_MODE:-live}
+      SIM_SEED: ${SIM_SEED:-42}
+      SIM_SPEED: ${SIM_SPEED:-60}
+      SIM_DURATION: ${SIM_DURATION:-30m}
+      SIM_START_AT: ${SIM_START_AT:-}
+      SIM_SINK: ${SIM_SINK:-kafka}
+      SIM_WEATHER_SOURCE: ${SIM_WEATHER_SOURCE:-kafka}
+      SIM_FORCE_RAIN: ${SIM_FORCE_RAIN:-false}
+      SIM_EVENTS_PER_HOUR: ${SIM_EVENTS_PER_HOUR:-1.5}
+      SIM_ANOMALY_PRESET: ${SIM_ANOMALY_PRESET:-none}
+      SIM_LOG_LEVEL: ${SIM_LOG_LEVEL:-INFO}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    volumes:
+      - ./data/reference:/app/data/reference:ro
+      - ./data/fixtures:/app/data/fixtures:ro
+    networks:
+      - traffic
+    depends_on:
+      kafka:
+        condition: service_healthy
+
   kafka-ui:
     image: ${KAFKA_UI_IMAGE:?Copy .env.example to .env first}
     profiles: ["tools"]
