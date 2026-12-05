@@ -1,4 +1,4 @@
-.PHONY: help up tools down logs ps bootstrap reset osm-fetch references install sim sim-build sim-local sim-replay test lint format
+.PHONY: help up tools down logs ps bootstrap reset osm-fetch references install sim sim-build sim-local sim-replay nifi-import nifi-export weather-backfill test lint format
 
 PYTHON ?= python
 ARGS ?=
@@ -51,6 +51,15 @@ sim-replay: ## Replay the real 2026-11-16 Lomé weather fixture (rainy afternoon
 
 sim-local: ## Run the simulator with the local Python (ARGS="--sink stdout")
 	@$(PYTHON) -m simulator $(ARGS)
+
+nifi-import: ## (Re)build and start the NiFi ingestion flows (idempotent)
+	@PYTHON=$(PYTHON) sh scripts/nifi_import.sh
+
+nifi-export: ## Export the running NiFi flow to nifi/flows/lome-smart-traffic.json
+	@PYTHON=$(PYTHON) sh scripts/nifi_export.sh
+
+weather-backfill: ## Load real Open-Meteo archive (ARGS="--start 2026-11-16 --output kafka")
+	@$(PYTHON) scripts/backfill_weather.py $(ARGS)
 
 test: ## Run unit and integration tests with pytest
 	@$(PYTHON) -m pytest

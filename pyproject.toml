@@ -33,7 +33,7 @@ simulator = ["schemas/*.schema.json", "config.example.yaml"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-pythonpath = ["."]
+pythonpath = [".", "scripts"]
 
 [tool.ruff]
 line-length = 100
