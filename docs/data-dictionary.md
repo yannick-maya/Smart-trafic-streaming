@@ -62,4 +62,23 @@ Tous les contrats détaillent champs requis, types, unités, énumérations, con
 - Les événements sont émis sur `traffic.events` au début de la fenêtre où ils démarrent; leurs impacts s'appliquent aux fenêtres suivantes jusqu'à `ends_at`.
 - `traffic.weather` n'est émis par le simulateur que sous `--force-rain`, pour rendre explicite une pluie synthétique. En fonctionnement normal, la météo réelle est lue depuis Kafka ou la fixture et n'est pas réémise.
 - Les identifiants `event_id` sont des UUID v5 déterministes dérivés de la graine, du topic, de la clé et de `observed_at`. Rejouer la même graine avec le même `start_at` reproduit les mêmes identifiants.
-- Les anomalies de test (doublons, valeurs hors plage, champ manquant, JSON invalide, retard, capteurs muets) ne changent pas les contrats : elles produisent volontairement des messages non conformes que NiFi devra rejeter vers `traffic.dlq` et `traffic-quarantine` en phase 4.
+- Les anomalies de test (doublons, valeurs hors plage, champ manquant, JSON invalide, retard, capteurs muets) ne changent pas les contrats : elles produisent volontairement des messages non conformes, rejetés par NiFi vers `traffic.dlq` et `traffic-quarantine`.
+
+## Data lake brut (MinIO)
+
+Le flux NiFi valide chaque message contre le schéma du topic avant de l'écrire. Les objets valides sont partitionnés par **horodatage métier** (`observed_at`, ou `started_at` pour les événements) et non par heure d'ingestion :
+
+```
+s3://traffic-raw/topic=<topic>/date=YYYY-MM-DD/hour=HH/<event_id>.json
+```
+
+- Le nom d'objet est l'`event_id` du message : un rejeu avec la même graine écrase le même objet au lieu de créer un doublon.
+- La météo brute, récupérée par NiFi toutes les 15 minutes, utilise `observed_at` nettoyé comme nom d'objet (`2026-12-05T011500Z.json`) : deux appels qui observent la même heure ne produisent qu'un seul objet.
+- Les rejets sont écrits dans un bucket distinct, partitionné par heure de rejet :
+
+```
+s3://traffic-quarantine/topic=<source_topic>/date=YYYY-MM-DD/hour=HH/<uuid>.json
+```
+
+Chaque objet de quarantaine a la forme du contrat `traffic.dlq` : `rejected_at`, `source_topic`, `error_code` (`invalid_json` ou `schema_validation`), `error_message` (détail du validateur ou erreur de parsing), `raw_payload` (texte d'origine) et `data_origin` propagé.
+
