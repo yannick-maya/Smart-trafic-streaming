@@ -34,6 +34,9 @@ simulator = ["schemas/*.schema.json", "config.example.yaml"]
 testpaths = ["tests"]
 addopts = "-q"
 pythonpath = [".", "scripts"]
+markers = [
+  "integration: requires the local Docker Compose platform (PostgreSQL/Kafka)",
+]
 
 [tool.ruff]
 line-length = 100
