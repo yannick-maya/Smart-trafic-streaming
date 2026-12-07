@@ -89,14 +89,15 @@ def main(argv: list[str] | None = None) -> int:
     db.load_env()
     db.wait_ready(timeout_seconds=args.timeout)
     db.run_sql_file(SEED_FILE, single_transaction=True)
-    weather = load_fixture_weather()
+    load_fixture_weather()
 
-    facts = db.scalar("SELECT count(*) FROM dwh.fact_trafic_5min;")
-    events = db.scalar("SELECT count(*) FROM dwh.fact_evenement;")
-    print(
-        "seeded demo data: "
-        f"fact_trafic_5min={facts} fact_meteo_horaire={weather} fact_evenement={events}"
+    summary = db.scalar(
+        "SELECT format('fact_trafic_5min=%s fact_meteo_horaire=%s fact_evenement=%s', "
+        "(SELECT count(*) FROM dwh.fact_trafic_5min), "
+        "(SELECT count(*) FROM dwh.fact_meteo_horaire), "
+        "(SELECT count(*) FROM dwh.fact_evenement));"
     )
+    print(f"seeded demo data: {summary}")
     return 0
 
 

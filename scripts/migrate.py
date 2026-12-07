@@ -80,12 +80,20 @@ def apply_migrations(force: bool) -> list[str]:
 
 
 def apply_views() -> list[str]:
-    applied: list[str] = []
-    for path in sorted(VIEWS_DIR.glob("*.sql")):
+    """Apply every view definition in a single round-trip.
+
+    The SQL files only contain ``CREATE OR REPLACE VIEW`` statements, so they can
+    be concatenated safely. Batching avoids one Docker/psql round-trip per file.
+    """
+    paths = sorted(VIEWS_DIR.glob("*.sql"))
+    if not paths:
+        return []
+    parts = []
+    for path in paths:
         print(f"view  {path.name}")
-        db.run_sql_file(path, single_transaction=True)
-        applied.append(path.name)
-    return applied
+        parts.append(f"-- {path.name}\n{path.read_text(encoding='utf-8')}")
+    db.run_sql("\n\n".join(parts), single_transaction=True)
+    return [path.name for path in paths]
 
 
 def main(argv: list[str] | None = None) -> int:

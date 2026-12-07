@@ -4,6 +4,9 @@ The CSV files under ``data/reference/`` are the committed, OSM-derived source of
 truth (phase 2). They are upserted by natural key so the loader can run on every
 ``make migrate`` without duplicating rows. The load order respects foreign keys:
 segments first, then sensors, then zones.
+
+All three statements are sent in one transaction so a slow Docker/psql
+round-trip is paid once instead of three times.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ def _read(name: str) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-def load_troncons() -> int:
+def _troncons_sql() -> tuple[str, int]:
     rows = _read("troncons.csv")
     values = [
         "("
@@ -66,11 +69,10 @@ def load_troncons() -> int:
         "free_flow_speed_kmh = EXCLUDED.free_flow_speed_kmh, geom = EXCLUDED.geom, "
         "data_origin = EXCLUDED.data_origin, updated_at = now();"
     )
-    db.run_sql(sql)
-    return len(rows)
+    return sql, len(rows)
 
 
-def load_capteurs() -> int:
+def _capteurs_sql() -> tuple[str, int]:
     rows = _read("capteurs.csv")
     values = [
         "("
@@ -98,11 +100,10 @@ def load_capteurs() -> int:
         "latitude = EXCLUDED.latitude, longitude = EXCLUDED.longitude, "
         "geom = EXCLUDED.geom, data_origin = EXCLUDED.data_origin, updated_at = now();"
     )
-    db.run_sql(sql)
-    return len(rows)
+    return sql, len(rows)
 
 
-def load_zones() -> int:
+def _zones_sql() -> tuple[str, int]:
     rows = _read("zones.csv")
     values = [
         "("
@@ -135,19 +136,24 @@ def load_zones() -> int:
         "data_origin = EXCLUDED.data_origin, source_osm_id = EXCLUDED.source_osm_id, "
         "updated_at = now();"
     )
-    db.run_sql(sql)
-    return len(rows)
+    return sql, len(rows)
 
 
 def load_all() -> dict[str, int]:
-    return {
-        "dim_troncon": load_troncons(),
-        "dim_capteur": load_capteurs(),
-        "dim_zone": load_zones(),
-    }
+    counts: dict[str, int] = {}
+    statements: list[str] = []
+    for name, builder in (
+        ("dim_troncon", _troncons_sql),
+        ("dim_capteur", _capteurs_sql),
+        ("dim_zone", _zones_sql),
+    ):
+        sql, count = builder()
+        statements.append(sql)
+        counts[name] = count
+    db.run_sql("\n\n".join(statements), single_transaction=True)
+    return counts
 
 
 if __name__ == "__main__":
-    counts = load_all()
-    for name, count in counts.items():
+    for name, count in load_all().items():
         print(f"loaded {count:>4} rows into dwh.{name}")
