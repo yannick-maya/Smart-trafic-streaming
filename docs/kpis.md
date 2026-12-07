@@ -15,3 +15,14 @@ Les fenêtres de trafic sont des intervalles UTC semi-ouverts de cinq minutes, `
 | Effet associé à la pluie | Différence des vitesses moyennes entre fenêtres `precipitation_mm > 0` et `= 0`, par classe de route et période | km/h; fenêtres comparables | Association descriptive seulement; jour, heure, événements et simulation peuvent confondre l'effet. |
 
 Les fenêtres sont calculées après validation et déduplication par `event_id`. Un même `troncon_id` est la clé Kafka afin de préserver l'ordre par tronçon.
+## Vues d'entrepôt (phase 5)
+
+| Vue | Grain / contenu | Usage |
+|---|---|---|
+| `dwh.v_kpi_trafic_courant` | dernier fait par tronçon dans les 30 minutes précédant le dernier fait chargé | carte de congestion et panneaux « état courant » |
+| `dwh.v_kpi_reseau_5min` | agrégats réseau par fenêtre de 5 min (débit total, vitesse moyenne, `troncons_ef`) | courbes réseau et compteurs globaux |
+| `dwh.v_niveau_service_par_troncon` | répartition des fenêtres par niveau A→F pour chaque tronçon | comparaison d'axes |
+| `dwh.v_impact_pluie` | vitesse moyenne pluie/sec par classe de route (`is_rain` issu de `fact_meteo_horaire`) | panneau « impact de la pluie » |
+| `dwh.v_top_congestion` | tronçons en niveau D/E/F classés par indice de congestion décroissant | liste des points noirs |
+
+La « dernière fenêtre disponible » est définie relativement au dernier `time_id` chargé (`max(time_id)`), et non par rapport à l'horloge système, afin que les relectures/rejeux hors ligne restent déterministes.

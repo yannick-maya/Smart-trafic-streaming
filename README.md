@@ -98,6 +98,18 @@ make lint
 make test
 ```
 
+## Entrepôt PostGIS (phase 5)
+
+Le modèle analytique est versionné dans `sql/migrations/` (schémas `staging`, `dwh`, `ops`) et appliqué de façon idempotente. Les dimensions sont chargées depuis les référentiels CSV commités ; les faits portent `data_origin` (`real`/`simulated`).
+
+```sh
+make migrate      # migrations + vues KPI + dimensions de référence
+make db-seed      # trafic simulé (7 jours) + météo réelle (fixture Open-Meteo 2026-11-16)
+make explain      # EXPLAIN (ANALYZE, BUFFERS) sur les vues KPI principales
+```
+
+Vues KPI (`sql/views/`) : `v_kpi_trafic_courant` (dernier état par tronçon, fenêtre relative au dernier fait chargé), `v_kpi_reseau_5min`, `v_niveau_service_par_troncon`, `v_impact_pluie` (pluie réelle vs vitesse), `v_top_congestion`. Le jeu de démonstration n'injecte aucune météo synthétique : la pluie provient de la fixture Open-Meteo réelle.
+
 ## Ingestion NiFi et data lake
 
 Le flux est **généré par le code** (`scripts/nifi_import.py`) et versionné sous forme d'instantané JSON (`nifi/flows/lome-smart-traffic.json`, produit par `make nifi-export`). Le JSON n'est pas édité à la main : le code reste la source de vérité.

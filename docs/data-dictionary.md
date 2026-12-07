@@ -82,3 +82,19 @@ s3://traffic-quarantine/topic=<source_topic>/date=YYYY-MM-DD/hour=HH/<uuid>.json
 
 Chaque objet de quarantaine a la forme du contrat `traffic.dlq` : `rejected_at`, `source_topic`, `error_code` (`invalid_json` ou `schema_validation`), `error_message` (détail du validateur ou erreur de parsing), `raw_payload` (texte d'origine) et `data_origin` propagé.
 
+## Entrepôt (phase 5)
+
+Les migrations SQL versionnées (`sql/migrations/001_*.sql` à `005_*.sql`) créent les schémas `staging`, `dwh` et `ops`, puis le schéma en étoile :
+
+- **Dimensions** : `dwh.dim_troncon` (géométrie PostGIS `LineString,4326`, index GiST), `dwh.dim_capteur` (point fictif, FK vers tronçon), `dwh.dim_zone` (empreinte), `dwh.dim_temps` (grain 5 minutes, attributs `is_peak_am/pm`, `is_weekend`, `is_daytime`), `dwh.dim_meteo` (régime de pluie : sec/faible/modérée/forte) et `dwh.dim_evenement_type`.
+- **Faits** : `dwh.fact_trafic_5min` (grain `troncon_id × time_id`, débit, vitesse moyenne, occupation, part deux-roues, ratio vitesse libre, indice de congestion, niveau de service A–F, `data_origin`), `dwh.fact_evenement` + `dwh.bridge_evenement_troncon`, `dwh.fact_meteo_horaire` (mesure horaire réelle, `is_rain`, FK vers `dim_meteo`).
+- **Staging** : tables `staging.sensor_flow/sensor_speed/weather/events` mirroring des contrats Kafka pour l'atterrissage NiFi (phase 6).
+- **Origine des données** : les dimensions géographiques (`dim_troncon`, `dim_capteur`, `dim_zone`) et tous les faits portent `data_origin` (`real`/`simulated`). Les tables de référence techniques (`dim_temps`, `dim_meteo`, `dim_evenement_type`, `bridge_evenement_troncon`) n'en ont pas : elles décrivent des conventions ou des associations, pas des observations. La météo chargée par le seed de démonstration provient de la fixture Open-Meteo réelle (2026-11-16, 24 heures).
+
+L'application est idempotente (`CREATE ... IF NOT EXISTS`, `ON CONFLICT ... DO UPDATE`, suivi des migrations dans `ops.schema_migration` avec somme SHA-256 ; une migration déjà appliquée n'est pas rejouée, une migration modifiée après coup est refusée) :
+
+```sh
+make migrate      # schémas + vues + dimensions de référence
+make db-seed      # jeu de démonstration (trafic simulé 7 j, météo réelle 24 h)
+make explain      # plans EXPLAIN (ANALYZE, BUFFERS) des vues KPI
+```
