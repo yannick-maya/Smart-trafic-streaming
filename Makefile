@@ -1,4 +1,4 @@
-.PHONY: help up tools down logs ps bootstrap reset osm-fetch references install sim sim-build sim-local sim-replay nifi-import nifi-export weather-backfill test lint format
+.PHONY: help up tools down logs ps bootstrap reset osm-fetch references install sim sim-build sim-local sim-replay nifi-import nifi-export weather-backfill migrate db-seed explain test lint format
 
 PYTHON ?= python
 ARGS ?=
@@ -60,6 +60,15 @@ nifi-export: ## Export the running NiFi flow to nifi/flows/lome-smart-traffic.js
 
 weather-backfill: ## Load real Open-Meteo archive (ARGS="--start 2026-11-16 --output kafka")
 	@$(PYTHON) scripts/backfill_weather.py $(ARGS)
+
+migrate: ## Apply warehouse migrations, KPI views and reference dimensions (idempotent)
+	@$(PYTHON) scripts/migrate.py $(ARGS)
+
+db-seed: ## Load the deterministic demo dataset used to validate the views
+	@$(PYTHON) scripts/seed_demo.py $(ARGS)
+
+explain: ## Print KPI query plans and check that the time index is used
+	@$(PYTHON) scripts/explain_kpis.py --assert-index
 
 test: ## Run unit and integration tests with pytest
 	@$(PYTHON) -m pytest
