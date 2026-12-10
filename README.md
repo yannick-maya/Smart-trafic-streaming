@@ -15,7 +15,7 @@ flowchart LR
     N -->|traffic.weather réel| K
     N -->|brut partitionné| S3[MinIO\ndata lake]
     N -->|rejets + raison| DLQ[traffic.dlq + quarantaine MinIO]
-    N -.->|phase 6| PG[PostgreSQL + PostGIS\ndata warehouse]
+    N -->|validés → staging| PG[PostgreSQL + PostGIS\nstaging → étoile dwh]
     PG --> G[Grafana\ndashboards et alertes]
 ```
 
@@ -26,8 +26,8 @@ flowchart LR
 - [x] Phase 2 — référentiels OSM et contrats de données
 - [x] Phase 3 — simulateur de trafic
 - [x] Phase 4 — ingestion NiFi et data lake
-- [ ] Phase 5 — entrepôt PostGIS
-- [ ] Phase 6 — transformation et chargement
+- [x] Phase 5 — entrepôt PostGIS
+- [x] Phase 6 — transformation et chargement
 - [ ] Phase 7 — qualité et observabilité
 - [ ] Phase 8 — alertes
 - [ ] Phase 9 — dashboards Grafana
@@ -62,7 +62,7 @@ make nifi-import
 | MinIO Console | http://localhost:9001 | valeurs MinIO de `.env` |
 | Grafana | http://localhost:3000 | valeurs Grafana de `.env` |
 | Kafka UI | http://localhost:8080 | sans authentification, lancer `make tools` |
-| Kafka | localhost:9092 | accès local de développement |
+| Kafka | 127.0.0.1:9092 | accès local de développement |
 | PostgreSQL | localhost:5433 | valeurs PostgreSQL de `.env` |
 
 ## Simulateur de trafic
@@ -139,6 +139,48 @@ docker compose exec -T minio mc ls -r local/traffic-quarantine
 docker compose exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server kafka:29092 --topic traffic.dlq --max-messages 3
 ```
+
+## Transformation et chargement (phase 6)
+
+NiFi écrit les messages validés dans `staging.sensor_flow`, `staging.sensor_speed`,
+`staging.events` et `staging.weather` avec `PutDatabaseRecord` en mode `UPSERT`
+(clé `event_id`) ; la branche événements passe par un `PutSQL` paramétré, seul
+moyen fiable de lier un tableau Java à `text[]`. Un `ExecuteSQL` planifié chaque
+minute déclenche `dwh.load_all(interval '6 hours')`, qui agrège et charge le
+modèle en étoile de façon idempotente. La logique ensembliste (fenêtres de 5 min,
+jointures, `ON CONFLICT`) est portée par des fonctions SQL versionnées,
+testables sans NiFi (voir [ADR 0009](docs/adr/0009-staging-to-dwh-loader.md)).
+
+```sh
+make dwh-load      # recharge staging → dwh immédiatement
+make smoke         # bout en bout déterministe : simulateur, Kafka, NiFi, MinIO, PostGIS
+make nifi-export   # fige l'état du flux après modification
+```
+
+- **Déduplication** : `event_id` est la clé primaire du staging et la clé
+  d'upsert ; rejouer la même graine met à jour les mêmes lignes. Un doublon
+  exact ne modifie pas `ingested_at`, donc le loader ne recalcule pas la fenêtre.
+- **Données tardives** : chaque loader repart du curseur `ops.etl_watermark` et
+  recalcule les fenêtres touchées depuis le dernier passage, élargies d'un
+  `lookback` de 6 heures. Une correction dans cette fenêtre est absorbée par
+  upsert ; au-delà, relancer `make dwh-load ARGS="--lookback '48 hours'"`.
+- **Grain temporel** : `observed_at` (contrat Kafka) est la **fin** de fenêtre ;
+  `dwh.fact_trafic_5min.time_id` est son **début**.
+- **Pilote JDBC** : NiFi 2.7.2 ne fournit pas de pilote PostgreSQL. L'image
+  locale `nifi/Dockerfile` ajoute le pilote 42.7.15 avec vérification SHA-256 au
+  build (voir [ADR 0010](docs/adr/0010-nifi-postgres-driver.md)).
+- **Archive de contenu** : l'archive du dépôt de contenu NiFi est désactivée
+  (`NIFI_CONTENT_REPOSITORY_ARCHIVE_ENABLED=false`). Sur un bind mount Docker
+  Desktop, sa capacité peut être calculée à zéro au démarrage et bloquer les
+  écritures ; le pipeline n'a pas besoin de conserver le contenu déjà traité
+  (voir [ADR 0011](docs/adr/0011-nifi-content-archive.md)).
+- **Météo** : `staging.weather` ne contient que la météo réelle publiée par NiFi
+  (`data_origin=real`) ; aucune météo synthétique n'est chargée par le pipeline.
+- **Smoke test** : `make smoke` rejoue une fenêtre déterministe hors de la semaine
+  de démonstration (graine fixe, météo en fixture, aucune API externe), vérifie
+  `traffic-raw`, le staging, les faits et l'absence de doublons après rejeu, puis
+  supprime la fenêtre (sauf `ARGS=--keep`). Nettoyage et assertions tolèrent le
+  retard d'écriture de NiFi sur un disque lent.
 
 ## Points de vigilance et plan de correction
 

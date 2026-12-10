@@ -1,4 +1,4 @@
-.PHONY: help up tools down logs ps bootstrap reset osm-fetch references install sim sim-build sim-local sim-replay nifi-import nifi-export weather-backfill migrate db-seed explain test lint format
+.PHONY: help up tools down logs ps bootstrap reset osm-fetch references install sim sim-build sim-local sim-replay nifi-import nifi-export weather-backfill migrate db-seed dwh-load smoke explain test lint format
 
 PYTHON ?= python
 ARGS ?=
@@ -66,6 +66,12 @@ migrate: ## Apply warehouse migrations, KPI views and reference dimensions (idem
 
 db-seed: ## Load the deterministic demo dataset used to validate the views
 	@$(PYTHON) scripts/seed_demo.py $(ARGS)
+
+dwh-load: ## Load staging → dwh now (ARGS="--lookback '12 hours'"); idempotent
+	@$(PYTHON) scripts/dwh_load.py $(ARGS)
+
+smoke: ## End-to-end phase 6 check: simulator → Kafka → NiFi → MinIO/PostGIS
+	@$(PYTHON) scripts/smoke_test.py $(ARGS)
 
 explain: ## Print KPI query plans and check that the time index is used
 	@$(PYTHON) scripts/explain_kpis.py --assert-index
