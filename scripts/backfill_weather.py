@@ -212,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--bootstrap-servers",
-        default=os.environ.get("KAFKA_HOST_BOOTSTRAP_SERVERS", "localhost:9092"),
+        default=os.environ.get("KAFKA_HOST_BOOTSTRAP_SERVERS", "127.0.0.1:9092"),
     )
     parser.add_argument("--topic", default="traffic.weather")
     args = parser.parse_args(argv)

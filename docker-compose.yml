@@ -11,7 +11,7 @@ services:
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
       KAFKA_LISTENERS: PLAINTEXT://:29092,CONTROLLER://:29093,HOST://:9092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,HOST://localhost:${KAFKA_PORT:-9092}
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,HOST://127.0.0.1:${KAFKA_PORT:-9092}
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
@@ -37,6 +37,12 @@ services:
       start_period: 45s
 
   nifi:
+    build:
+      context: ./nifi
+      args:
+        NIFI_BASE_IMAGE: ${NIFI_BASE_IMAGE:-apache/nifi:2.7.2}
+        POSTGRES_JDBC_VERSION: ${POSTGRES_JDBC_VERSION:-42.7.15}
+        POSTGRES_JDBC_SHA256: ${POSTGRES_JDBC_SHA256:-9776fca62dfc84f312d5c1aff9791f6f3cf56d518a8eca4a3a8dca7a95ef8881}
     image: ${NIFI_IMAGE:?Copy .env.example to .env first}
     hostname: nifi
     restart: unless-stopped
@@ -48,6 +54,13 @@ services:
       SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD:?Set NIFI_PASSWORD in .env}
       NIFI_JVM_HEAP_INIT: 512m
       NIFI_JVM_HEAP_MAX: 1200m
+      # The content archive retains processed FlowFile content for provenance
+      # replay. On a Docker Desktop bind mount its capacity is computed from the
+      # free space seen at startup; when the host disk is low at that moment,
+      # NiFi later blocks writes waiting for archive cleanup and the Kafka
+      # consumers starve. The demo does not need archived content, so disable
+      # it (see docs/adr/0011-nifi-content-archive.md).
+      NIFI_CONTENT_REPOSITORY_ARCHIVE_ENABLED: "false"
     ports:
       - "127.0.0.1:${NIFI_HTTPS_PORT:-8443}:8443"
     volumes:
@@ -61,10 +74,14 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+      postgres:
+        condition: service_healthy
     healthcheck:
+      # NiFi is heavy and this project may run on a slow disk: the first API
+      # answer can take longer than the 10 s default CMD timeout.
       test: ["CMD-SHELL", "curl -ksS -o /dev/null -w '%{http_code}' https://nifi:8443/nifi-api/access/config | grep -Eq '^(200|401)$'"]
       interval: 30s
-      timeout: 10s
+      timeout: 30s
       retries: 20
       start_period: 180s
 
@@ -108,11 +125,13 @@ services:
     networks:
       - traffic
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
+      # The project volume may live on a slow disk (D: on Windows): give
+      # pg_isready enough time instead of flapping between healthy/unhealthy.
+      test: ["CMD-SHELL", "pg_isready -t 10 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 15s
+      timeout: 20s
       retries: 10
-      start_period: 20s
+      start_period: 30s
 
   grafana:
     image: ${GRAFANA_IMAGE:?Copy .env.example to .env first}

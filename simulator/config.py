@@ -104,7 +104,7 @@ class SimulatorConfig:
     start_at: datetime | None = None
     sink: Sinks = "kafka"
     output_path: Path | None = None
-    bootstrap_servers: str = "localhost:9092"
+    bootstrap_servers: str = "127.0.0.1:9092"
     client_id: str = "lome-simulator"
     weather_source: WeatherSources = "kafka"
     weather_fixture: Path = DEFAULT_WEATHER_FIXTURE

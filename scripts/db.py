@@ -102,6 +102,10 @@ def wait_ready(timeout_seconds: int = 180) -> None:
                 user,
                 "-d",
                 database,
+                # Docker Desktop on a slow disk can stall I/O for several
+                # seconds; the default 3 s per attempt reports false negatives.
+                "-t",
+                "30",
             ],
             cwd=ROOT,
             capture_output=True,
