@@ -75,7 +75,7 @@ def test_parameter_context_uses_topics_and_sensitive_secrets(monkeypatch) -> Non
     assert parameters["topic.dlq"] == "traffic.dlq"
     assert parameters["minio.raw.bucket"] == "traffic-raw"
     assert parameters["minio.quarantine.bucket"] == "traffic-quarantine"
-    assert sensitive == {"minio.access.key", "minio.secret.key"}
+    assert sensitive == {"minio.access.key", "minio.secret.key", "postgres.password"}
     assert "current=" in parameters["weather.api.url"]
 
 

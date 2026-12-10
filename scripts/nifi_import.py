@@ -10,6 +10,7 @@ platform converge to the same state.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -21,6 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_DIR = ROOT / "simulator" / "schemas"
 GROUP_NAME = "lome-smart-traffic"
 PARAMETER_CONTEXT_NAME = "lome-smart-traffic"
+
+# Continuous warehouse refresh cadence. Phase 6 asks for 1-5 minutes; one minute
+# keeps the end-to-end latency close to the simulator's 5-minute windows while
+# staying cheap (one set-based transaction per run, no staging rows = no work).
+DWH_LOAD_SCHEDULE = "1 min"
 
 # Processor, controller-service and flow labels are in English like the code.
 TYPES = {
@@ -36,6 +42,9 @@ TYPES = {
     "invoke_http": "org.apache.nifi.processors.standard.InvokeHTTP",
     "generate": "org.apache.nifi.processors.standard.GenerateFlowFile",
     "log": "org.apache.nifi.processors.standard.LogAttribute",
+    "put_db": "org.apache.nifi.processors.standard.PutDatabaseRecord",
+    "put_sql": "org.apache.nifi.processors.standard.PutSQL",
+    "execute_sql": "org.apache.nifi.processors.standard.ExecuteSQL",
 }
 SERVICES = {
     "kafka": "org.apache.nifi.kafka.service.Kafka3ConnectionService",
@@ -43,6 +52,8 @@ SERVICES = {
         "org.apache.nifi.processors.aws.credentials.provider.service."
         "AWSCredentialsProviderControllerService"
     ),
+    "dbcp": "org.apache.nifi.dbcp.DBCPConnectionPool",
+    "json_reader": "org.apache.nifi.json.JsonTreeReader",
 }
 
 BRANCHES = (
@@ -77,7 +88,106 @@ BRANCHES = (
     },
 )
 
+# Staging landing tables (phase 6) and the Avro schema each reader applies.
+#
+# UUIDs and timestamps stay `string` in the record schema on purpose. The DBCP
+# connection URL sets `stringtype=unspecified`, so PostgreSQL infers the real
+# parameter type from the target column and parses the ISO text itself. This is
+# more robust than inferring the schema, which would guess `string` for every
+# value and could not distinguish numeric columns.
+STAGING = {
+    "flow": {
+        "table": "sensor_flow",
+        "schema": {
+            "type": "record",
+            "name": "sensor_flow",
+            "fields": [
+                {"name": "event_id", "type": "string"},
+                {"name": "observed_at", "type": "string"},
+                {"name": "sensor_id", "type": "string"},
+                {"name": "troncon_id", "type": "string"},
+                {"name": "vehicle_count_5min", "type": "int"},
+                {"name": "two_wheeler_share", "type": "double"},
+                {"name": "data_origin", "type": "string"},
+            ],
+        },
+    },
+    "speed": {
+        "table": "sensor_speed",
+        "schema": {
+            "type": "record",
+            "name": "sensor_speed",
+            "fields": [
+                {"name": "event_id", "type": "string"},
+                {"name": "observed_at", "type": "string"},
+                {"name": "sensor_id", "type": "string"},
+                {"name": "troncon_id", "type": "string"},
+                {"name": "average_speed_kmh", "type": "double"},
+                {"name": "occupancy_rate", "type": "double"},
+                {"name": "service_level", "type": "string"},
+                {"name": "data_origin", "type": "string"},
+            ],
+        },
+    },
+    "events": {
+        "table": "events",
+        "schema": {
+            "type": "record",
+            "name": "traffic_event",
+            "fields": [
+                {"name": "event_id", "type": "string"},
+                {"name": "event_type", "type": "string"},
+                {"name": "started_at", "type": "string"},
+                {"name": "ends_at", "type": "string"},
+                {"name": "affected_troncon_ids", "type": {"type": "array", "items": "string"}},
+                {"name": "severity", "type": "int"},
+                {"name": "description", "type": ["null", "string"], "default": None},
+                {"name": "data_origin", "type": "string"},
+            ],
+        },
+    },
+    "weather": {
+        "table": "weather",
+        "schema": {
+            "type": "record",
+            "name": "weather_observation",
+            "fields": [
+                {"name": "event_id", "type": "string"},
+                {"name": "observed_at", "type": "string"},
+                {"name": "location_id", "type": "string"},
+                {"name": "latitude", "type": "double"},
+                {"name": "longitude", "type": "double"},
+                {"name": "temperature_c", "type": "double"},
+                {"name": "relative_humidity_pct", "type": "int"},
+                {"name": "precipitation_mm", "type": "double"},
+                {"name": "wind_speed_kmh", "type": "double"},
+                {"name": "visibility_m", "type": ["null", "int"], "default": None},
+                {"name": "data_origin", "type": "string"},
+            ],
+        },
+    },
+}
+
 UTC_NOW = "${now():format('yyyy-MM-dd HH:mm:ss', 'UTC'):replace(' ','T'):append('Z')}"
+
+# `PutDatabaseRecord` cannot bind a NiFi record array to a PostgreSQL `text[]`
+# column: the record reader produces `Object[]`, which the JDBC driver tries to
+# encode as an array of `java.lang.Object` and rejects. The events branch thus
+# lands through a parameterized `PutSQL`; the array is passed as a PostgreSQL
+# array literal (`{...}`) built from the validated JSON array attribute.
+EVENTS_SQL = """INSERT INTO staging.events (
+    event_id, event_type, started_at, ends_at, affected_troncon_ids,
+    severity, description, data_origin
+) VALUES (
+    ?::uuid, ?, ?::timestamptz, ?::timestamptz, ?::text[], ?, ?, ?
+) ON CONFLICT (event_id) DO UPDATE SET
+    event_type = EXCLUDED.event_type,
+    started_at = EXCLUDED.started_at,
+    ends_at = EXCLUDED.ends_at,
+    affected_troncon_ids = EXCLUDED.affected_troncon_ids,
+    severity = EXCLUDED.severity,
+    description = EXCLUDED.description,
+    data_origin = EXCLUDED.data_origin"""
 
 
 class FlowBuilder:
@@ -91,6 +201,7 @@ class FlowBuilder:
         self.service_types = client.controller_service_types()
         self.group_id: str = ""
         self.ids: dict[str, str] = {}
+        self.service_names: set[str] = set()
         self._context_id: str = ""
 
     # ------------------------------------------------------------------ reset
@@ -130,6 +241,7 @@ class FlowBuilder:
         self._create_weather_producer()
         for index, branch in enumerate(BRANCHES):
             self._create_branch(branch, index)
+        self._create_dwh_loader()
         self._create_log_sink()
         self._wire_log_failures()
         self._enable_services()
@@ -171,11 +283,39 @@ class FlowBuilder:
                 "Use Default Credentials": "false",
             },
         )
+        self.ids["postgres-service"] = self._service(
+            "postgres-service",
+            SERVICES["dbcp"],
+            {
+                "Database Connection URL": "#{postgres.jdbc.url}",
+                "Database Driver Class Name": "org.postgresql.Driver",
+                "Database User": "#{postgres.user}",
+                "Password": "#{postgres.password}",
+                "Max Total Connections": "8",
+                "Max Wait Time": "10 secs",
+                "Validation query": "SELECT 1",
+            },
+        )
+        for branch in BRANCHES:
+            name = branch["name"]
+            if name == "events":
+                # The events branch uses PutSQL (see EVENTS_SQL): no record
+                # reader is needed for a parameterized insert.
+                continue
+            self.ids[f"reader-{name}"] = self._service(
+                f"reader-{name}",
+                SERVICES["json_reader"],
+                {
+                    "Schema Access Strategy": "schema-text-property",
+                    "Schema Text": json.dumps(STAGING[name]["schema"]),
+                },
+            )
 
     def _service(self, name: str, type_name: str, properties: dict[str, str]) -> str:
         created = self.client.create_controller_service(
             self.group_id, type_name, self.service_types[type_name]["bundle"], name, properties
         )
+        self.service_names.add(name)
         return created["id"]
 
     # --------------------------------------------------------------- processors
@@ -349,18 +489,101 @@ class FlowBuilder:
             },
             auto_terminated=[],
         )
+        extract_properties = {
+            "Destination": "flowfile-attribute",
+            "event_id": "$.event_id",
+            time_field: f"$.{time_field}",
+        }
+        if name == "events":
+            # Attributes consumed by the parameterized staging insert. JSON
+            # return mode is required for `affected_troncon_ids`: in the
+            # default scalar mode a JSON array makes EvaluateJsonPath fail.
+            extract_properties.update(
+                {
+                    "Return Type": "json",
+                    "event_type": "$.event_type",
+                    "ends_at": "$.ends_at",
+                    "affected_troncon_ids": "$.affected_troncon_ids",
+                    "severity": "$.severity",
+                    "description": "$.description",
+                    "data_origin": "$.data_origin",
+                }
+            )
         self._processor(
             f"extract-{name}",
             "evaluate",
             0,
             y + 320,
-            {
-                "Destination": "flowfile-attribute",
-                "event_id": "$.event_id",
-                time_field: f"$.{time_field}",
-            },
+            extract_properties,
             auto_terminated=["failure", "unmatched"],
         )
+        # Validated messages fan out to the raw lake and to the warehouse
+        # staging tables. The staging primary key (event_id) plus UPSERT gives
+        # exact, restart-safe deduplication: replaying a seed updates the same
+        # rows instead of appending duplicates.
+        if name == "events":
+            self._processor(
+                "stage-events-params",
+                "update",
+                240,
+                y + 320,
+                {
+                    "sql.args.1.type": "12",
+                    "sql.args.1.value": "${event_id}",
+                    "sql.args.2.type": "12",
+                    "sql.args.2.value": "${event_type}",
+                    "sql.args.3.type": "12",
+                    "sql.args.3.value": "${started_at}",
+                    "sql.args.4.type": "12",
+                    "sql.args.4.value": "${ends_at}",
+                    "sql.args.5.type": "12",
+                    "sql.args.5.value": (
+                        "${affected_troncon_ids:replace('[','{'):replace(']','}')}"
+                    ),
+                    "sql.args.6.type": "4",
+                    "sql.args.6.value": "${severity}",
+                    "sql.args.7.type": "12",
+                    "sql.args.7.value": "${description}",
+                    "sql.args.8.type": "12",
+                    "sql.args.8.value": "${data_origin}",
+                },
+            )
+            self._processor(
+                "stage-events",
+                "put_sql",
+                240,
+                y + 160,
+                {
+                    "JDBC Connection Pool": self.ids["postgres-service"],
+                    "SQL Statement": EVENTS_SQL,
+                    "Support Fragmented Transactions": "false",
+                    "Batch Size": "100",
+                    "Obtain Generated Keys": "false",
+                },
+                auto_terminated=["success"],
+            )
+        else:
+            self._processor(
+                f"stage-{name}",
+                "put_db",
+                240,
+                y + 160,
+                {
+                    "Record Reader": self.ids[f"reader-{name}"],
+                    "Database Type": "PostgreSQL",
+                    "Statement Type": "UPSERT",
+                    "Database Connection Pooling Service": self.ids["postgres-service"],
+                    "Schema Name": "staging",
+                    "Table Name": STAGING[name]["table"],
+                    "Update Keys": "event_id",
+                    "Translate Field Names": "true",
+                    "Unmatched Field Behavior": "Ignore Unmatched Fields",
+                    "Unmatched Column Behavior": "Ignore Unmatched Columns",
+                    "Maximum Batch Size": "500",
+                    "Rollback On Failure": "false",
+                },
+                auto_terminated=["success"],
+            )
         self._processor(
             f"raw-meta-{name}",
             "update",
@@ -456,6 +679,16 @@ class FlowBuilder:
         )
 
         self._connect(f"consume-{name}", "success", f"validate-{name}")
+        if name == "events":
+            # Parameter attributes come from extract-events (event_id, severity,
+            # ...). Feeding PutSQL straight from validate-events would leave them
+            # unset: the record reader parses content, but PutSQL reads attributes.
+            self._connect(f"extract-{name}", "matched", "stage-events-params")
+            self._connect("stage-events-params", "success", "stage-events")
+            self._connect("stage-events", "retry", "stage-events")
+        else:
+            self._connect(f"validate-{name}", "valid", f"stage-{name}")
+            self._connect(f"stage-{name}", "retry", f"stage-{name}")
         self._connect(f"validate-{name}", "valid", f"extract-{name}")
         self._connect(f"extract-{name}", "matched", f"raw-meta-{name}")
         self._connect(f"raw-meta-{name}", "success", f"raw-put-{name}")
@@ -465,6 +698,29 @@ class FlowBuilder:
         self._connect(f"quarantine-meta-{name}", "success", f"quarantine-build-{name}")
         self._connect(f"quarantine-build-{name}", "success", f"quarantine-publish-{name}")
         self._connect(f"quarantine-build-{name}", "success", f"quarantine-put-{name}")
+
+    # --------------------------------------------------------------- warehouse
+    def _create_dwh_loader(self) -> None:
+        """Trigger the idempotent staging → dwh load once per minute.
+
+        The star-schema load needs windowing and multi-row upserts, which a
+        record-by-record PutDatabaseRecord cannot express. One set-based SQL
+        function does the aggregation and the ON CONFLICT upserts (ADR 0009);
+        NiFi only schedules it and logs failures.
+        """
+        self._processor(
+            "dwh-load",
+            "execute_sql",
+            900,
+            4200,
+            {
+                "Database Connection Pooling Service": self.ids["postgres-service"],
+                "SQL Query": ("SELECT pipeline, rows_loaded FROM dwh.load_all(interval '6 hours')"),
+                "Max Wait Time": "5 minutes",
+            },
+            auto_terminated=["success"],
+            scheduling_period=DWH_LOAD_SCHEDULE,
+        )
 
     def _put_properties(self, bucket: str) -> dict[str, str]:
         return {
@@ -508,16 +764,19 @@ class FlowBuilder:
             failures.extend(
                 [
                     (f"raw-put-{name}", "failure"),
+                    (f"stage-{name}", "failure"),
                     (f"quarantine-publish-{name}", "failure"),
                     (f"quarantine-put-{name}", "failure"),
                     (f"quarantine-extract-{name}", "unmatched"),
                 ]
             )
+        failures.append(("dwh-load", "failure"))
         self._connect_many(failures, "log-errors")
 
     # ------------------------------------------------------------------ runtime
     def _enable_services(self) -> None:
-        for name in ("kafka-service", "aws-service"):
+        readers = [f"reader-{branch['name']}" for branch in BRANCHES if branch["name"] != "events"]
+        for name in ("kafka-service", "aws-service", "postgres-service", *readers):
             service_id = self.ids[name]
             self.client.set_controller_service_state(service_id, "ENABLED")
             self.client.wait_for_controller_service_state(service_id, "ENABLED")
@@ -531,7 +790,7 @@ class FlowBuilder:
     def _check_processors(self) -> None:
         invalid = []
         for name, processor_id in self.ids.items():
-            if name in {"kafka-service", "aws-service"}:
+            if name in self.service_names:
                 continue
             entity = self.client.get(f"/nifi-api/processors/{processor_id}")
             component = entity["component"]
@@ -551,6 +810,13 @@ def build_parameters() -> tuple[dict[str, str], set[str]]:
         "&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m"
         "&timezone=UTC"
     )
+    database = os.environ.get("POSTGRES_DB", "traffic")
+    # `stringtype=unspecified` lets PostgreSQL infer uuid/timestamptz/numeric
+    # parameter types from the target columns instead of rejecting JDBC strings.
+    jdbc_url = os.environ.get(
+        "NIFI_POSTGRES_JDBC_URL",
+        f"jdbc:postgresql://postgres:5432/{database}?stringtype=unspecified",
+    )
     parameters = {
         "kafka.bootstrap.servers": os.environ.get("NIFI_KAFKA_BOOTSTRAP_SERVERS", "kafka:29092"),
         "topic.flow": "traffic.sensor.flow",
@@ -566,8 +832,13 @@ def build_parameters() -> tuple[dict[str, str], set[str]]:
         "minio.secret.key": os.environ.get("MINIO_ROOT_PASSWORD", "local-minio-password-change-me"),
         "weather.api.url": api_url,
         "weather.location.id": "lome-centre",
+        "postgres.jdbc.url": jdbc_url,
+        "postgres.user": os.environ.get("POSTGRES_USER", "traffic"),
+        "postgres.password": os.environ.get(
+            "POSTGRES_PASSWORD", "local-postgres-password-change-me"
+        ),
     }
-    return parameters, {"minio.access.key", "minio.secret.key"}
+    return parameters, {"minio.access.key", "minio.secret.key", "postgres.password"}
 
 
 def main(argv: list[str] | None = None) -> int:

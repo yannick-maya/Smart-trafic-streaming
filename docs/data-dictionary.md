@@ -84,11 +84,11 @@ Chaque objet de quarantaine a la forme du contrat `traffic.dlq` : `rejected_at`,
 
 ## Entrepôt (phase 5)
 
-Les migrations SQL versionnées (`sql/migrations/001_*.sql` à `005_*.sql`) créent les schémas `staging`, `dwh` et `ops`, puis le schéma en étoile :
+Les migrations SQL versionnées (`sql/migrations/001_*.sql` à `006_*.sql`) créent les schémas `staging`, `dwh` et `ops`, puis le schéma en étoile :
 
 - **Dimensions** : `dwh.dim_troncon` (géométrie PostGIS `LineString,4326`, index GiST), `dwh.dim_capteur` (point fictif, FK vers tronçon), `dwh.dim_zone` (empreinte), `dwh.dim_temps` (grain 5 minutes, attributs `is_peak_am/pm`, `is_weekend`, `is_daytime`), `dwh.dim_meteo` (régime de pluie : sec/faible/modérée/forte) et `dwh.dim_evenement_type`.
 - **Faits** : `dwh.fact_trafic_5min` (grain `troncon_id × time_id`, débit, vitesse moyenne, occupation, part deux-roues, ratio vitesse libre, indice de congestion, niveau de service A–F, `data_origin`), `dwh.fact_evenement` + `dwh.bridge_evenement_troncon`, `dwh.fact_meteo_horaire` (mesure horaire réelle, `is_rain`, FK vers `dim_meteo`).
-- **Staging** : tables `staging.sensor_flow/sensor_speed/weather/events` mirroring des contrats Kafka pour l'atterrissage NiFi (phase 6).
+- **Staging** : tables `staging.sensor_flow/sensor_speed/weather/events` mirroring des contrats Kafka pour l'atterrissage NiFi. Les trois premières sont écrites par `PutDatabaseRecord` en `UPSERT` sur `event_id` (clé primaire) ; la branche événements utilise un `PutSQL` paramétré avec cast `?::text[]`, le lecteur d'enregistrements ne sachant pas lier un tableau Java à `text[]`. Dans les deux cas, rejouer un message met à jour la même ligne au lieu d'en créer une seconde, et un trigger conserve `ingested_at` quand le payload métier est identique.
 - **Origine des données** : les dimensions géographiques (`dim_troncon`, `dim_capteur`, `dim_zone`) et tous les faits portent `data_origin` (`real`/`simulated`). Les tables de référence techniques (`dim_temps`, `dim_meteo`, `dim_evenement_type`, `bridge_evenement_troncon`) n'en ont pas : elles décrivent des conventions ou des associations, pas des observations. La météo chargée par le seed de démonstration provient de la fixture Open-Meteo réelle (2026-11-16, 24 heures).
 
 L'application est idempotente (`CREATE ... IF NOT EXISTS`, `ON CONFLICT ... DO UPDATE`, suivi des migrations dans `ops.schema_migration` avec somme SHA-256 ; une migration déjà appliquée n'est pas rejouée, une migration modifiée après coup est refusée) :
@@ -98,3 +98,30 @@ make migrate      # schémas + vues + dimensions de référence
 make db-seed      # jeu de démonstration (trafic simulé 7 j, météo réelle 24 h)
 make explain      # plans EXPLAIN (ANALYZE, BUFFERS) des vues KPI
 ```
+
+## Chargement staging → entrepôt (phase 6)
+
+Le passage du staging au modèle en étoile est une fonction SQL ensembliste par
+pipeline, appelée toutes les minutes par NiFi (`ExecuteSQL`) et par
+`make dwh-load` :
+
+| Fonction | Source | Cible | Grain |
+|---|---|---|---|
+| `dwh.load_traffic_5min(interval)` | `staging.sensor_flow`, `staging.sensor_speed` | `dwh.fact_trafic_5min` | tronçon × début de fenêtre 5 min |
+| `dwh.load_events(interval)` | `staging.events` | `dwh.fact_evenement`, `dwh.bridge_evenement_troncon` | événement × tronçon affecté |
+| `dwh.load_weather_hourly(interval)` | `staging.weather` | `dwh.fact_meteo_horaire` | heure × lieu |
+| `dwh.load_all(interval)` | les trois ci-dessus | — | transaction unique |
+
+- **Horodatage** : `observed_at` dans les messages est la **fin** de la fenêtre
+  de 5 minutes ; `dwh.fact_trafic_5min.time_id` est son **début**. La conversion
+  (`date_bin(...) - interval '5 minutes'`) n'a lieu qu'une fois, dans le loader.
+- **Doublons** : faits et événements sont upsertés sur leur clé naturelle
+  (`troncon_id + time_id`, `event_id`). Rejouer une graine ne crée aucun doublon.
+- **Données tardives** : `ops.etl_watermark` mémorise le dernier `ingested_at`
+  traité par pipeline. Chaque passage recalcule les fenêtres touchées depuis ce
+  curseur, élargies d'un `lookback` (6 h par défaut, paramétrable). Une donnée
+  tardive dans cette tolérance corrige le fait par upsert ; au-delà, exécuter
+  `make dwh-load ARGS="--lookback '48 hours'"` pour forcer un recalcul.
+- **Audit** : `ops.etl_run` enregistre chaque passage (pipeline, début, fin,
+  lignes chargées, statut). `ops.kpi_threshold` porte les seuils A–F utilisés
+  par le classement du niveau de service.

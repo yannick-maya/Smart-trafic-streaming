@@ -43,11 +43,14 @@ class NiFiClient:
         base_url: str | None = None,
         username: str | None = None,
         password: str | None = None,
-        timeout: float = 30.0,
+        timeout: float = 120.0,
     ) -> None:
         self.base_url = (base_url or os.environ.get("NIFI_URL") or DEFAULT_URL).rstrip("/")
         self.username = username or os.environ.get("NIFI_USERNAME") or DEFAULT_USERNAME
         self.password = password or os.environ.get("NIFI_PASSWORD") or DEFAULT_PASSWORD
+        # NiFi loads extension bundles on the first authenticated API call and
+        # may block for tens of seconds on a slow disk; stay generous so a
+        # normal import is not aborted by a single slow metadata request.
         self.timeout = timeout
         self._access_token: str | None = None
         context = ssl.create_default_context()
